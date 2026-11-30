@@ -8,8 +8,9 @@ import (
 	"strings"
 )
 
-// The Linux and macOS release archives carry the man page and the shell
-// completions beside the binary, and the install script puts them into the
+// Every release archive but the Windows one - Linux, FreeBSD, Android and
+// macOS - carries the man page and the shell completions beside the binary,
+// and the install script puts them into the
 // share directory of the binary's prefix: ~/.local/bin -> ~/.local/share,
 // /usr/local/bin -> /usr/local/share. A self-update that replaced only the
 // executable left those files describing the release before it, so the
@@ -66,6 +67,8 @@ func installedExtras(share string) []extraFile {
 // an update does not revisit. The binary goes first, so a failure half-way
 // leaves a new binary with old completions, which is what the user had, and
 // never new completions for an old binary.
+// The desktop menu entry and icon are managed separately. The replacement
+// keeps the launcher target stable without reinstalling a deleted shortcut.
 func installRelease(data []byte, archiveName, dest, tag string, out io.Writer) error {
 	binName := BinaryName(runtimeGOOSFromArchive(archiveName))
 	share := shareDirFor(dest)

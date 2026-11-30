@@ -1,3 +1,4 @@
+import { type ServiceTierControl } from "./serviceTier";
 import { motionIsReduced } from "../theme/uiSimple";
 import type { CSSProperties, Dispatch, ReactNode, SetStateAction } from "react";
 import { HeroFooter } from "./HeroFooter";
@@ -131,6 +132,7 @@ export function ChatScreen(props: {
   configuredPermissionMode?: string;
   onPermissionModeChange?: ((mode: string) => void) | undefined;
   /** The toolset chip; absent while the configuration has no preset. */
+  serviceTierControl?: ServiceTierControl | undefined;
   toolsetControl?: ToolsetControl | undefined;
   settingsOverrides?: TurnOverride[];
   /** The session goal and what the composer's goal mark and popover can do
@@ -237,6 +239,7 @@ export function ChatScreen(props: {
   workspaceLocked?: boolean;
   onWorkspacePickFolder?: (path: string) => void;
   onWorkspacePickBranch?: (branch: string, worktree: boolean) => void;
+  onWorkspaceCreateBranch?: ((name: string) => Promise<void>) | undefined;
   onWorktreeToggle?: () => void;
   /** Fetches the remotes while the branch list shows; resolves with the outcome. */
   onWorkspaceRefreshBranches?: () => Promise<
@@ -1027,6 +1030,7 @@ export function ChatScreen(props: {
                 {...(props.onPermissionModeChange
                   ? { onPermissionModeChange: props.onPermissionModeChange }
                   : {})}
+                serviceTierControl={props.serviceTierControl}
                 {...(props.toolsetControl
                   ? { toolsetControl: props.toolsetControl }
                   : {})}
@@ -1078,6 +1082,7 @@ export function ChatScreen(props: {
                       workspaceLocked: props.workspaceLocked ?? false,
                       onWorkspacePickFolder: props.onWorkspacePickFolder,
                       onWorkspacePickBranch: props.onWorkspacePickBranch,
+                      onWorkspaceCreateBranch: props.onWorkspaceCreateBranch,
                       onWorkspaceRefreshBranches:
                         props.onWorkspaceRefreshBranches,
                       onWorktreeToggle: props.onWorktreeToggle,
@@ -1295,6 +1300,7 @@ export function ChatScreen(props: {
                   {...(props.onPermissionModeChange
                     ? { onPermissionModeChange: props.onPermissionModeChange }
                     : {})}
+                  serviceTierControl={props.serviceTierControl}
                   {...(props.toolsetControl
                     ? { toolsetControl: props.toolsetControl }
                     : {})}
@@ -1375,6 +1381,7 @@ export function ChatScreen(props: {
                         workspaceLocked: props.workspaceLocked ?? false,
                         onWorkspacePickFolder: props.onWorkspacePickFolder,
                         onWorkspacePickBranch: props.onWorkspacePickBranch,
+                        onWorkspaceCreateBranch: props.onWorkspaceCreateBranch,
                         onWorkspaceRefreshBranches:
                           props.onWorkspaceRefreshBranches,
                         onWorktreeToggle: props.onWorktreeToggle,

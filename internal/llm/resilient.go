@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/EvilFreelancer/coddy-agent/internal/statistics"
+
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/openai/openai-go"
 )
@@ -133,6 +135,20 @@ func (p *resilientProvider) callWithRetry(ctx context.Context, fn func(context.C
 		allowance.recordAttempt(attempt > 0)
 		clock := &attemptClock{began: time.Now(), retry: attempt > 0}
 		resp, err := fn(ctx, clock)
+		// An attempt that never reached an answer is not a call of the
+		// account: the retry that follows it is the same request, and one
+		// checkpoint per attempt counted a flaky connection as usage nobody
+		// could report.
+		if resp != nil {
+			var input, output, cached *int64
+			if resp.InputTokens > 0 || resp.OutputTokens > 0 {
+				input, output = statistics.Int(int64(resp.InputTokens)), statistics.Int(int64(resp.OutputTokens))
+				if resp.CachedInputTokens > 0 {
+					cached = statistics.Int(int64(resp.CachedInputTokens))
+				}
+			}
+			statistics.RecordCall(ctx, p.opts.Name, p.opts.Model, "", input, output, cached)
+		}
 		p.observeAttempt(clock, resp, err)
 		p.markCallFinished()
 		if err == nil {
@@ -617,6 +633,8 @@ func isTransientTransportError(err error) bool {
 		"forcibly closed by the remote host",
 		"aborted by the software in your host machine",
 		"unexpected EOF",
+		// A corrupted TLS record means the established connection cannot be
+		// trusted; discard it and retry the request on a fresh connection.
 		// The connection opened but the server never finished the handshake,
 		// so the request itself was never sent.
 		"net/http: TLS handshake timeout",
@@ -625,7 +643,7 @@ func isTransientTransportError(err error) bool {
 			return true
 		}
 	}
-	return false
+	return strings.Contains(strings.ToLower(s), "tls: bad record mac")
 }
 
 // Winsock's codes for an established connection that died under the request:

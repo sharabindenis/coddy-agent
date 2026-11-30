@@ -1,3 +1,9 @@
+import {
+  pickServiceTier,
+  readServiceTierCookie,
+  writeServiceTierCookie,
+  type ServiceTierControl,
+} from "./chat/serviceTier";
 import { browserPanelLaunch } from "./browserPanel/launch";
 import { panelTabForTurn } from "./browserPanel/bridge";
 import {
@@ -69,6 +75,7 @@ import {
   isNewerSettings,
   parseSessionSettings,
   permissionModeOfInfo,
+  statisticsOfInfo,
   toolsetsOfInfo,
   type SessionSettings,
   type SessionSettingsEvent,
@@ -147,6 +154,7 @@ import type {
 } from "./chat/workspaceContext";
 import { setHostShell } from "./chat/hostShell";
 import { NavRail } from "./nav/NavRail";
+const StatisticsView = lazy(() => import("./statistics/StatisticsView"));
 import {
   phoneMaxWidthMediaQuery,
   shellStackMaxWidthMediaQuery,
@@ -425,6 +433,8 @@ type ModelInfo = {
   ownedBy?: string;
   maxContextTokens?: number | undefined;
   multimodal?: boolean;
+  imageGeneration?: boolean;
+  serviceTierChoices?: string[];
   reasoningLevels?: string[];
   reasoningDefault?: string;
   /** The toolsets[] preset the model names (models[].toolset). */
@@ -1383,6 +1393,10 @@ export function App() {
   const [settingsRoute, setSettingsRoute] = useState(
     () => initialRoute.branch === "settings",
   );
+  const [statisticsRoute, setStatisticsRoute] = useState(
+    initialRoute.branch === "statistics",
+  );
+  const statisticsReturnHashRef = useRef("");
   const [swarmRoute, setSwarmRoute] = useState(
     () => initialRoute.branch === "swarm",
   );
@@ -1756,6 +1770,7 @@ export function App() {
       .then((info: unknown) => {
         if (read === serverPermissionReadRef.current && isAppEnvironment()) {
           setServerToolsets(toolsetsOfInfo(info));
+          setServerCollectsStatistics(statisticsOfInfo(info));
         }
         return permissionModeOfInfo(info);
       })
@@ -1787,6 +1802,10 @@ export function App() {
   // mode picked there, else the configured one.
   const startPermissionMode =
     pendingPermissionMode || shownConfiguredPermissionMode;
+  // Whether this server records usage: with the collection off there is no
+  // page to offer, so the rail does not hold it (GET /coddy/info).
+  const [serverCollectsStatistics, setServerCollectsStatistics] =
+    useState(true);
   const [llmModelIds, setLlmModelIds] = useState<string[]>([]);
   const [llmModel, setLlmModel] = useState("");
   const applyContextUsage = useStableHandler(
@@ -1805,6 +1824,12 @@ export function App() {
     turnEpoch: providerUsageTurnEpoch,
   });
   const [llmReasoning, setLlmReasoning] = useState("");
+  const [serviceTier, setServiceTier] = useState(readServiceTierCookie);
+  const [sessionTierChoices, setSessionTierChoices] = useState<{
+    sid: string;
+    model: string;
+    choices: string[];
+  }>({ sid: "", model: "", choices: [] });
   /**
    * The opened session's own model and reasoning, as its settings snapshot
    * names them, with the levels the snapshot says it may hold. Held until the
@@ -1816,6 +1841,8 @@ export function App() {
     sid: string;
     model: string;
     reasoning: string;
+    serviceTier: string;
+    tierChoices: string[];
     choices: string[];
   } | null>(null);
   /** The selection object already applied to the composer; see the effect below. */
@@ -1823,6 +1850,8 @@ export function App() {
     sid: string;
     model: string;
     reasoning: string;
+    serviceTier: string;
+    tierChoices: string[];
     choices: string[];
   } | null>(null);
   /**
@@ -2450,6 +2479,51 @@ export function App() {
     };
   }, [sessionId, refreshHomeWorkspace]);
 
+  async function createWorkspaceBranch(branch: string): Promise<void> {
+    const sid = sessionId.trim();
+    const path = workspaceCtx?.path;
+    if (!path) throw new Error(t("git.createFailed"));
+    const pick = ++workspacePickRef.current;
+    workspaceCtxGenRef.current += 1;
+    const url = sid
+      ? `/coddy/sessions/${encodeURIComponent(sid)}/workspace`
+      : `/coddy/workspace/branches?path=${encodeURIComponent(path)}`;
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(sid ? { [HDR]: sid } : {}),
+      },
+      body: JSON.stringify({ branch, ...(sid ? { create: true } : {}) }),
+    });
+    if (!response.ok) {
+      let reason = t("git.createFailed");
+      try {
+        reason = (await response.json()).error?.message || reason;
+      } catch {
+        /* Keep the localized fallback. */
+      }
+      throw new Error(reason);
+    }
+    const ctx = (await response.json()) as WorkspaceContext;
+    if (
+      pick !== workspacePickRef.current ||
+      viewedSessionRef.current.trim() !== sid
+    )
+      return;
+    workspaceCtxGenRef.current += 1;
+    if (!sid) {
+      desktopFolderPickRef.current += 1;
+      desktopWorkspaceWaitRef.current?.finish();
+      setPendingWorkspace(
+        { path: ctx.path, branch: ctx.branch || branch, worktree: false },
+        true,
+      );
+      writeLastWorkspaceDir(ctx.path);
+    }
+    setWorkspaceCtx(ctx);
+  }
+
   async function switchWorkspace(payload: {
     path?: string;
     branch?: string;
@@ -2741,10 +2815,21 @@ export function App() {
 
   const applyLocationHash = useCallback(() => {
     const p = parseAppHash();
+    setStatisticsRoute(p.branch === "statistics");
     // The Files and the edits windows have addresses of their own; any other
     // one puts them away.
     if (!(p.branch === "session" && p.filesOpen)) setFilesOpen(false);
     if (!(p.branch === "session" && p.editsOpen)) setChangesViewerOpen(false);
+    if (p.branch === "statistics") {
+      setDocsRoute(null);
+      setSwarmRoute(false);
+      setSettingsRoute(false);
+      setSchedulerOpen(false);
+      setSchedulerEditor(null);
+      setSessionsOpen(false);
+      if (isStackedShell()) setTasksOpen(false);
+      return;
+    }
     if (p.branch === "docs") {
       setDocsRoute({ slug: p.slug, anchor: p.anchor });
       if (p.slug) {
@@ -3254,6 +3339,8 @@ export function App() {
           owned_by?: string;
           max_context_tokens?: number;
           multimodal?: boolean;
+          image_generation?: boolean;
+          service_tier_choices?: string[];
           reasoning_levels?: string[];
           reasoning_default?: string;
           toolset?: string;
@@ -3270,6 +3357,8 @@ export function App() {
             ? { maxContextTokens: d.max_context_tokens }
             : {}),
           multimodal: !!d.multimodal,
+          imageGeneration: !!d.image_generation,
+          serviceTierChoices: d.service_tier_choices ?? [],
           reasoningLevels: Array.isArray(d.reasoning_levels)
             ? d.reasoning_levels.map((s) => `${s}`.trim()).filter(Boolean)
             : [],
@@ -3282,7 +3371,9 @@ export function App() {
           id: d.id,
           ownedBy: d.ownedBy,
           multimodal: d.multimodal,
+          imageGeneration: d.imageGeneration,
           reasoningLevels: d.reasoningLevels,
+          serviceTierChoices: d.serviceTierChoices,
           reasoningDefault: d.reasoningDefault,
         };
         if (d.maxContextTokens !== undefined) {
@@ -3345,6 +3436,17 @@ export function App() {
     // same chooser as every other path, with the session's value as the
     // preference rather than as the answer, and without the cookie.
     const openRow = modelInfos.find((m) => m.id === nextModel);
+    setServiceTier(
+      pickServiceTier(
+        openSessionSelection.serviceTier,
+        openSessionSelection.tierChoices,
+      ),
+    );
+    setSessionTierChoices({
+      sid: openSessionSelection.sid,
+      model: nextModel,
+      choices: openSessionSelection.tierChoices,
+    });
     const choices =
       nextModel === openSessionSelection.model
         ? openSessionSelection.choices
@@ -3932,6 +4034,8 @@ export function App() {
           ? snap.reasoning
           : (data.selectedReasoning || "").trim(),
         choices: snap?.reasoningChoices ?? [],
+        serviceTier: snap?.serviceTier ?? "",
+        tierChoices: snap?.serviceTierChoices ?? [],
       });
     }
     if (snap) {
@@ -4524,6 +4628,8 @@ export function App() {
     // Drop any stashed session selection so its restore effect cannot reapply
     // the old session's model over the new chat default.
     setOpenSessionSelection(null);
+    setServiceTier(readServiceTierCookie());
+    setSessionTierChoices({ sid: "", model: "", choices: [] });
     setSessionReasoningChoices({ sid: "", model: "", choices: [] });
     // A new chat sends its level with the first message: that is its own.
     reasoningImpliedRef.current = false;
@@ -5491,7 +5597,8 @@ export function App() {
               !(
                 it.type === "assistant_message" &&
                 it.id === lastAssistantId &&
-                !it.content.trim()
+                !it.content.trim() &&
+                !it.files?.length
               ),
           ),
         );
@@ -5511,7 +5618,8 @@ export function App() {
               !(
                 it.type === "assistant_message" &&
                 it.id === lastAssistantId &&
-                !it.content.trim()
+                !it.content.trim() &&
+                !it.files?.length
               ),
           );
           return [
@@ -6009,8 +6117,12 @@ export function App() {
       // The turn's @coddy: mentions and the agent's documentation tools
       // follow the interface's language (webui_prompt.go, langFromHTTP).
       meta.lang = locale;
+      if (modelInfos.find((model) => model.id === yamlSel)?.imageGeneration) {
+        meta.image_generation = true;
+      }
       if (yamlSel) meta.model = yamlSel;
       if (sendReasoning) meta.reasoning = reasoningSel;
+      meta.service_tier = pickServiceTier(serviceTier, serviceTierChoices);
       if (runSlug) meta.runPlanSlug = runSlug;
       if (heldVersion > 0) meta.settingsVersion = String(heldVersion);
       // A toolset picked on the start screen goes with the messages of the
@@ -6305,7 +6417,8 @@ export function App() {
               !(
                 it.type === "assistant_message" &&
                 it.id === lastAssistantId &&
-                !it.content.trim()
+                !it.content.trim() &&
+                !it.files?.length
               ),
           );
           return [
@@ -6679,6 +6792,12 @@ export function App() {
       return;
     }
     settingsVersionRef.current = { sid: snap.sessionId, version: snap.version };
+    setServiceTier(snap.serviceTier);
+    setSessionTierChoices({
+      sid: snap.sessionId,
+      model: snap.model,
+      choices: snap.serviceTierChoices,
+    });
     setPermissionMode(snap.permissionMode);
     setConfiguredPermissionMode(snap.configuredPermissionMode);
     setSettingsOverrides(snap.overrides);
@@ -6880,6 +6999,30 @@ export function App() {
     pendingToolset,
     onToolsetChange,
   ]);
+
+  const serviceTierChoices =
+    sessionTierChoices.sid === sessionId.trim() &&
+    sessionTierChoices.model === llmModel
+      ? sessionTierChoices.choices
+      : (modelInfos.find((m) => m.id === llmModel)?.serviceTierChoices ?? []);
+  const serviceTierMenuChoices = serviceTierChoices.filter(
+    (choice) => choice !== "",
+  );
+  const serviceTierControl: ServiceTierControl | undefined =
+    serviceTierMenuChoices.length
+      ? {
+          value: pickServiceTier(serviceTier, serviceTierChoices) || "default",
+          choices: serviceTierMenuChoices,
+          onChange: (value) => {
+            setServiceTier(value);
+            writeServiceTierCookie(value);
+            if (sessionId.trim())
+              void patchSessionSettings(sessionId.trim(), {
+                selectedServiceTier: value,
+              });
+          },
+        }
+      : undefined;
 
   const onLlmReasoningChange = useCallback(
     (level: string) => {
@@ -7582,6 +7725,7 @@ export function App() {
     sessionsOpen ||
     (schedulerOpen && schedulerHttpLinked === true) ||
     settingsRoute ||
+    statisticsRoute ||
     swarmRoute ||
     docsRoute !== null;
 
@@ -7741,7 +7885,20 @@ export function App() {
 
   // Every screen of the rail, whether it is on screen and what Escape does to
   // it: the step its close control takes (nav/railEscape.ts).
+  const openStatistics = () => {
+    if (parseAppHash().branch !== "statistics")
+      statisticsReturnHashRef.current = window.location.hash;
+    window.location.hash = "#/statistics";
+  };
+  const closeStatistics = () => {
+    setStatisticsRoute(false);
+    window.location.hash =
+      statisticsReturnHashRef.current ||
+      (sessionId.trim() ? `#/s/${encodeURIComponent(sessionId.trim())}` : "#/");
+    statisticsReturnHashRef.current = "";
+  };
   useRailScreenEscape({
+    statistics: { open: statisticsRoute, close: closeStatistics },
     history: { open: sessionsOpen, close: sessionPanelShared.onClose },
     scheduler: {
       open: schedulerOpen && schedulerHttpLinked === true,
@@ -7841,7 +7998,7 @@ export function App() {
       // neither clears the composer's draft nor comes back into it, and
       // onRefused gives it back to the bar when the server does not take it.
       source: "composer" | "canvas" = "composer",
-      onRefused?: () => void,
+      onRefused?: (reason?: string) => void,
     ) => {
       const sid = sessionId.trim();
       const generation = turnActivity.generation(sid);
@@ -8109,6 +8266,10 @@ export function App() {
       <EnvHealthBanner />
       <NavRail
         localHost={localHost}
+        {...(serverCollectsStatistics
+          ? { onOpenStatistics: openStatistics }
+          : {})}
+        statisticsOpen={statisticsRoute}
         // A relay has no chat to start: its home is the map, and the brand
         // leads there as it leads an agent's page to a new chat.
         onNewChat={atSwarmRoot ? openSwarmFromNav : goHome}
@@ -8124,7 +8285,10 @@ export function App() {
         onOpenSwarm={openSwarmFromNav}
         // On a relay the map is the home screen, so its entry stays lit while
         // the map is what is on screen, whichever address shows it.
-        swarmOpen={swarmRoute || (atSwarmRoot && !settingsRoute && !docsRoute)}
+        swarmOpen={
+          swarmRoute ||
+          (atSwarmRoot && !settingsRoute && !docsRoute && !statisticsRoute)
+        }
         {...(localDocs ? { onOpenDocs: openDocsFromNav } : {})}
         docsOpen={docsRoute !== null}
         settingsOpen={settingsRoute}
@@ -8167,6 +8331,9 @@ export function App() {
               // button does.
               const guard = settingsRoute ? railCloseGuard("settings") : null;
               if (guard) guard();
+              // Statistics goes back where it was opened from, as its own
+              // close control and Escape do.
+              else if (statisticsRoute) closeStatistics();
               else closeAllShellDrawers();
             }
           }}
@@ -8273,7 +8440,8 @@ export function App() {
           </div>
         ) : null}
 
-        {swarmRoute || (atSwarmRoot && !settingsRoute && !docsRoute) ? (
+        {swarmRoute ||
+        (atSwarmRoot && !settingsRoute && !docsRoute && !statisticsRoute) ? (
           <div className="swarm-dock-cluster">
             <SwarmView
               onOpenNode={(nodePath: string[]) =>
@@ -8294,6 +8462,19 @@ export function App() {
               {...(atSwarmRoot ? {} : { onClose: onCloseSwarm })}
             />
           </div>
+        ) : null}
+        {statisticsRoute ? (
+          <Suspense fallback={null}>
+            <StatisticsView
+              onClose={closeStatistics}
+              onSettings={() => {
+                window.location.hash = "#/settings/statistics";
+              }}
+              swarm={isSwarmEnv}
+              relayHome={atSwarmRoot}
+              cwd={chatWorkspace}
+            />
+          </Suspense>
         ) : null}
         {docsRoute ? (
           <div className="docs-dock-cluster">
@@ -8478,6 +8659,7 @@ export function App() {
             onWorkspacePickBranch={(b: string, wt: boolean) =>
               void switchWorkspace({ branch: b, worktree: wt })
             }
+            onWorkspaceCreateBranch={createWorkspaceBranch}
             onWorkspaceRefreshBranches={refreshWorkspaceBranches}
             onWorktreeToggle={() =>
               setWorktreePref((v) => {
@@ -8546,6 +8728,9 @@ export function App() {
             configuredPermissionMode={shownConfiguredPermissionMode}
             onPermissionModeChange={
               subagentTranscript ? undefined : onPermissionModeChange
+            }
+            serviceTierControl={
+              subagentTranscript ? undefined : serviceTierControl
             }
             toolsetControl={subagentTranscript ? undefined : toolsetControl}
             settingsOverrides={settingsOverrides}

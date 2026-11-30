@@ -36,6 +36,7 @@
 @use "styles/composer/field";
 @use "styles/composer/menus";
 @use "styles/composer/workspace";
+@use "styles/composer/git";
 @use "styles/components/confirm-dialog";
 @use "styles/composer/attachments";
 @use "styles/composer/context";
@@ -69,6 +70,7 @@
 @use "styles/settings/dock";
 @use "styles/screens/tasks";
 @use "styles/screens/docs";
+@use "styles/screens/statistics";
 @use "styles/components/lightbox";
 @use "styles/chat/references";
 @use "styles/screens/docs-outline";
